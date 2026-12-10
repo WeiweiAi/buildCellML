@@ -430,7 +430,8 @@ def build_model_graph(
     analyser_model, analyse_issues = analyse_model(flat_model, external_variables)
     issues += analyse_issues
     if analyser_model is None:
-        graph.unavailable["equations"] = _first_error(analyse_issues)
+        # The first error says what is wrong; the last only says analysis failed.
+        graph.unavailable["equations"] = analyse_issues.errors[0].description
         return graph, issues
     graph.views["equations"] = equation_view(analyser_model)
     return graph, issues

@@ -37,7 +37,7 @@ def test_get_element_by_id(decay_model):
 
 def test_get_element_by_id_missing(decay_model):
     annotator = get_annotator(decay_model)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="No element has the ID 'nope'"):
         get_element_by_id(annotator, "nope")
     with pytest.raises(ValueError):
         get_variable_by_id(annotator, "nope")

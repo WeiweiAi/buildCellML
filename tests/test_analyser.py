@@ -113,3 +113,91 @@ def test_bad_external_variables_reported(decay_model, data_dir, info):
     analyser_model, issues = analyse_model_full(decay_model, data_dir, info)
     assert analyser_model is None
     assert issues.has_errors
+
+
+NESTED = """<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" xmlns:xlink="http://www.w3.org/1999/xlink" name="{name}">
+  <import xlink:href="{href}">
+    {imports}
+  </import>
+</model>
+"""
+
+
+def test_flatten_nested_imports_reads_each_file_once(data_dir, tmp_path, monkeypatch):
+    import shutil
+
+    import cellml.analyser
+
+    shutil.copy(data_dir / "decay.cellml", tmp_path / "decay.cellml")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "middle.cellml").write_text(
+        NESTED.format(
+            name="middle",
+            href="../decay.cellml",
+            imports='<component name="a" component_ref="membrane"/>',
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "top.cellml").write_text(
+        NESTED.format(
+            name="top",
+            href="sub/middle.cellml",
+            imports='<component name="x" component_ref="a"/><component name="y" component_ref="a"/>',
+        ),
+        encoding="utf-8",
+    )
+    read = []
+    real_get_file = cellml.analyser.get_file
+    monkeypatch.setattr(
+        cellml.analyser, "get_file", lambda path, *a: (read.append(str(path)), real_get_file(path))[1]
+    )
+
+    model, issues = parse_model(tmp_path / "top.cellml")
+    flat, issues = flatten_model(model, tmp_path)  # base_dir without a trailing separator
+    assert flat is not None, issues
+    assert flat.component("x").variable("V") is not None
+    assert flat.component("y").variable("V") is not None
+    assert len(read) == 3  # top, middle, decay
+
+
+def test_flatten_reports_circular_imports(tmp_path):
+    for name, other in (("a", "b"), ("b", "a")):
+        (tmp_path / f"{name}.cellml").write_text(
+            NESTED.format(
+                name=name,
+                href=f"{other}.cellml",
+                imports='<component name="c" component_ref="c"/>',
+            ),
+            encoding="utf-8",
+        )
+    model, _ = parse_model(tmp_path / "a.cellml")
+    flat, issues = flatten_model(model, tmp_path)
+    assert flat is None
+    assert any("Circular import" in issue.description for issue in issues.errors)
+
+
+def test_flatten_makes_repeated_ids_unique(tmp_path):
+    (tmp_path / "lib.cellml").write_text(
+        '''<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" name="lib">
+  <component name="c"><variable name="v" units="second" id="shared_id"/></component>
+</model>''',
+        encoding="utf-8",
+    )
+    (tmp_path / "top.cellml").write_text(
+        NESTED.format(
+            name="top",
+            href="lib.cellml",
+            imports='<component name="one" component_ref="c"/><component name="two" component_ref="c"/>',
+        ),
+        encoding="utf-8",
+    )
+    model, _ = parse_model(tmp_path / "top.cellml")
+    flat, issues = flatten_model(model, tmp_path)
+    assert flat is not None, issues
+    assert not issues.has_errors
+    assert any("shared_id" in issue.description for issue in issues.warnings)
+    ids = {flat.component(name).variable("v").id() for name in ("one", "two")}
+    assert len(ids) == 2
+    assert validate_model(flat)[0]

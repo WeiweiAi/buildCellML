@@ -4,7 +4,8 @@ Python tools for working with [CellML](https://www.cellml.org/) models, built on
 [libcellml](https://libcellml.org/). With it you can:
 
 - **parse** CellML 2.0 files, and CellML 1.0/1.1 files, from a local path or a URL
-- **validate** models, **resolve imports** and **flatten** them
+- **download** a model together with every file it imports
+- **validate** models, **resolve imports** (local or over HTTP) and **flatten** them
 - **analyse** models (ODE, algebraic, DAE, ...), including models with external variables
 - **generate** Python or C simulation code
 - **convert** CellML 1.x models to CellML 2.0
@@ -55,6 +56,9 @@ if analyser_model is not None:
     write_python_code(analyser_model, "out/my_model.py")
 ```
 
+Runnable scripts that take a real model from the Physiome Model Repository
+through every feature are in [examples/](examples/).
+
 ### Conventions
 
 | Kind of function | Returns | On failure |
@@ -79,6 +83,29 @@ from cellml import parse_model, flatten_model, write_flat_cellml
 model, _ = parse_model("models/composite.cellml")
 flat, issues = flatten_model(model, base_dir="models")        # import-free copy
 write_flat_cellml(model, "out/composite_flat.cellml", "models", overwrite=True)
+```
+
+Imports are resolved relative to `base_dir`, which can be a folder or a URL
+prefix; `base_dir_of(path_or_url)` gives the right value for a model. Imported
+files are read by this package, one level at a time, so:
+
+- a model on a web server can import files that sit next to it on that server;
+- imported files that have imports of their own are flattened first. libcellml
+  0.7.2 can crash when asked to flatten those in one go;
+- pass `strict_mode=False` when the imported files are CellML 1.x.
+
+If a component is imported more than once, its IDs are repeated in the
+flattened model. `flatten_model` replaces them with new unique IDs and reports
+a warning that lists them.
+
+To work offline, copy a remote model and all its imports to a folder first.
+The files keep their layout relative to each other:
+
+```python
+from cellml import download_model
+
+path = download_model("https://example.org/models/Experiments/model.cellml", "local_copy")
+# local_copy/Experiments/model.cellml, local_copy/Components/..., ...
 ```
 
 ### External variables
@@ -283,6 +310,7 @@ cellml/
 ├── issues.py      IssueLog, CellMLIssue, CellMLError
 ├── utilities.py   file/URL reading, safe output paths
 └── cli.py         `buildcellml` command
+examples/          runnable scripts using a model from the Physiome Model Repository
 tests/             pytest suite with small CellML fixtures in tests/data/
 ```
 

@@ -21,19 +21,24 @@ Functions
 * analyser_variables(analyser_model)
 * get_mtype(analyser_model)
 * find_external_variables(flat_model, external_variables_info)
+* download_model(url, dest_dir, overwrite=False)
 """
 
 from __future__ import annotations
 
 import os
+import posixpath
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
 from libcellml import (
     Analyser,
     AnalyserExternalVariable,
     AnalyserModel,
     AnalyserVariable,
+    Annotator,
     Importer,
     Model,
     Parser,
@@ -41,8 +46,8 @@ from libcellml import (
     Variable,
 )
 
-from .issues import IssueLog, collect_issues
-from .utilities import PathLike, get_file
+from .issues import CellMLIssue, IssueLog, Level, collect_issues
+from .utilities import PathLike, base_dir_of, get_file, is_web_url, write_text
 
 __all__ = [
     "parse_model",
@@ -55,6 +60,7 @@ __all__ = [
     "analyser_variables",
     "get_mtype",
     "find_external_variables",
+    "download_model",
 ]
 
 ExternalVariableInfo = Mapping[str, str]
@@ -124,9 +130,14 @@ def resolve_imports(
     if not isinstance(base_dir, (str, os.PathLike)):
         raise TypeError(f"base_dir must be a str or path-like object, not {type(base_dir).__name__}")
 
-    importer = Importer(strict_mode)
-    importer.resolveImports(model, os.fspath(base_dir))
-    issues = collect_issues("resolve_imports", importer)
+    base = os.fspath(base_dir).strip()
+    if not base.endswith(("/", "\\")):
+        base += "/" if is_web_url(base) else os.sep
+
+    issues = IssueLog()
+    importer = _importer_for(model, base, strict_mode, issues, cache={}, chain=())
+    importer.resolveImports(model, base)
+    issues += collect_issues("resolve_imports", importer)
     if model.hasUnresolvedImports():
         issues.error("resolve_imports", "The model has unresolved imports.")
         for requirement in model.importRequirements():
@@ -134,6 +145,173 @@ def resolve_imports(
     if issues.has_errors:
         return None, issues
     return importer, issues
+
+
+def _importer_for(
+    model: Model,
+    base: str,
+    strict_mode: bool,
+    issues: IssueLog,
+    cache: dict[str, Model | None],
+    chain: tuple[str, ...],
+) -> Importer:
+    """Return an importer that already holds every file ``model`` imports.
+
+    The package reads the imported files itself, for two reasons. libcellml
+    only opens local files, so imports relative to a URL would fail. And
+    libcellml 0.7.2 can crash when it flattens a component imported from a
+    file that has imports of its own. So each imported file is read here
+    (path or URL), flattened on its own first, and handed to libcellml as an
+    import-free model: libcellml then only ever flattens one level.
+
+    ``cache`` maps a file's location to its flattened model (``None`` if it
+    could not be loaded); ``chain`` is the files being loaded, to catch
+    circular imports.
+    """
+    importer = Importer(strict_mode)
+    for href in model.importRequirements():
+        if is_web_url(base):
+            location = urljoin(base, href)
+        else:
+            location = os.path.normpath(os.path.join(base, href))
+        if location in chain:
+            issues.error("resolve_imports", f"Circular import of '{location}'.")
+            continue
+        if location not in cache:
+            cache[location] = _load_flat(location, strict_mode, issues, cache, (*chain, location))
+        if cache[location] is not None:
+            # libcellml looks an import up under "<base><href>".
+            for key in {base + href, (base + href).replace("\\", "/")}:
+                importer.addModel(cache[location], key)
+    return importer
+
+
+def _load_flat(
+    location: str,
+    strict_mode: bool,
+    issues: IssueLog,
+    cache: dict[str, Model | None],
+    chain: tuple[str, ...],
+) -> Model | None:
+    """Read the CellML file at ``location`` and return it without imports."""
+    try:
+        content = get_file(location)
+    except (OSError, ValueError, LookupError) as err:
+        issues.error("resolve_imports", f"Unable to read the imported file '{location}': {err}")
+        return None
+
+    parser = Parser(strict_mode)
+    model = parser.parseModel(content)
+    parse_issues = collect_issues("resolve_imports", parser)
+    if parse_issues.has_errors:
+        issues.error(
+            "resolve_imports",
+            f"Unable to parse the imported file '{location}': "
+            f"{parse_issues.errors[0].description}",
+        )
+        return None
+    if not model.hasImports():
+        return model
+
+    base = base_dir_of(location)
+    importer = _importer_for(model, base, strict_mode, issues, cache, chain)
+    importer.resolveImports(model, base)
+    flat_model = None if model.hasUnresolvedImports() else importer.flattenModel(model)
+    issues += collect_issues("resolve_imports", importer)
+    if flat_model is None:
+        issues.error("resolve_imports", f"Unable to flatten the imported file '{location}'.")
+    return flat_model
+
+
+def _fetch_imports(hrefs: Iterable[str], base_url: str) -> tuple[dict[str, str], dict[str, Exception]]:
+    """Download the files named by ``hrefs`` and, recursively, what they import.
+
+    Returns ``({url: text}, {url: error})``. Each file is downloaded once.
+    """
+    files: dict[str, str] = {}
+    failures: dict[str, Exception] = {}
+    pending = [urljoin(base_url, href) for href in hrefs]
+    while pending:
+        url = pending.pop()
+        if url in files or url in failures:
+            continue
+        try:
+            files[url] = get_file(url)
+        except (OSError, ValueError, LookupError) as err:
+            failures[url] = err
+            continue
+        imported = Parser(False).parseModel(files[url])
+        pending.extend(urljoin(url, href) for href in imported.importRequirements())
+    return files, failures
+
+
+def _mirror_paths(urls: Iterable[str]) -> dict[str, Path]:
+    """Map each URL to a relative path that keeps the files' layout.
+
+    The layout starts at the folder all the files have in common.
+    """
+    # "host/dir/file" for each URL
+    keys = {url: urlparse(url).netloc + urlparse(url).path for url in urls}
+    root = posixpath.commonpath([posixpath.dirname(key) for key in keys.values()])
+    paths: dict[str, Path] = {}
+    for url, key in keys.items():
+        parts = [part for part in posixpath.relpath(key, root or ".").split("/") if part]
+        if not parts or any(part in ("..", ".") or ":" in part or "\\" in part for part in parts):
+            raise ValueError(f"Cannot turn this URL into a file name: {url}")
+        paths[url] = Path(*parts)
+    return paths
+
+
+def download_model(url: str, dest_dir: PathLike, overwrite: bool = False) -> Path:
+    """Download a CellML model and every file it imports.
+
+    The files keep their layout relative to each other, so the relative
+    imports between them still work, and the local copy can be used offline.
+
+    Parameters
+    ----------
+    url:
+        HTTP(S) URL of the model.
+    dest_dir:
+        Folder to download into. It becomes the common folder of all the
+        files: for a model at ``.../Experiments/m.cellml`` that imports
+        ``../Components/c.cellml``, the model is written to
+        ``dest_dir/Experiments/m.cellml``.
+    overwrite:
+        Overwrite existing files.
+
+    Returns
+    -------
+    Path
+        The local path of the model.
+
+    Raises
+    ------
+    ValueError
+        If ``url`` is not an HTTP(S) URL.
+    OSError
+        If the model or one of its imports cannot be downloaded.
+    FileExistsError
+        If a file exists and ``overwrite`` is ``False``. Nothing is written.
+    """
+    if not is_web_url(url):
+        raise ValueError(f"Not an HTTP(S) URL: {url}")
+    url = url.strip()
+    files, failures = _fetch_imports([url], url)
+    if failures:
+        missing = "; ".join(f"{failed}: {err}" for failed, err in failures.items())
+        raise OSError(f"Unable to download {missing}")
+
+    dest = Path(os.fspath(dest_dir)).expanduser()
+    relative = _mirror_paths(files)
+    existing = [dest / rel for rel in relative.values() if (dest / rel).exists()]
+    if existing and not overwrite:
+        raise FileExistsError(
+            f"'{existing[0]}' already exists. Pass overwrite=True to replace it."
+        )
+    for file_url, rel in relative.items():
+        write_text(dest / rel, files[file_url], overwrite=True)
+    return dest / relative[url]
 
 
 def flatten_model(
@@ -158,6 +336,24 @@ def flatten_model(
     if flat_model is None:
         issues.error("flatten_model", "Unable to flatten the model.")
         return None, issues
+
+    # A component imported more than once brings its IDs along each time, and
+    # duplicated IDs make the flattened model invalid.
+    annotator = Annotator()
+    annotator.setModel(flat_model)
+    duplicated = list(annotator.duplicateIds())
+    if duplicated:
+        for duplicated_id in duplicated:
+            for item in annotator.items(duplicated_id):
+                annotator.assignId(item)
+        issues.add(
+            CellMLIssue(
+                "flatten_model",
+                Level.WARNING,
+                f"Flattening repeated {len(duplicated)} ID(s), which were replaced with new "
+                f"unique IDs: {', '.join(sorted(duplicated))}.",
+            )
+        )
     return flat_model, issues
 
 

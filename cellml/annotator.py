@@ -86,9 +86,12 @@ def get_element_by_id(annotator: Annotator, element_id: str) -> tuple[str, Any]:
     ValueError
         If no single element has that ID, or its type is not supported.
     """
+    count = annotator.itemCount(element_id)
+    if count == 0:
+        raise ValueError(f"No element has the ID '{element_id}'.")
+    if count > 1:
+        raise ValueError(f"{count} elements share the ID '{element_id}'.")
     item = annotator.item(element_id)
-    if item is None:
-        raise ValueError(f"Element not found in annotator or ID is not unique: {element_id}")
     try:
         label, accessor = _ELEMENT_ACCESSORS[item.type()]
     except KeyError:

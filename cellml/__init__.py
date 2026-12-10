@@ -21,6 +21,7 @@ from .analyser import (
     analyse_model,
     analyse_model_full,
     analyser_variables,
+    download_model,
     find_external_variables,
     flatten_model,
     get_mtype,
@@ -66,6 +67,7 @@ __all__ = [
     "get_mtype",
     "analyser_variables",
     "find_external_variables",
+    "download_model",
     # classifier
     "Domain",
     "PhysicalRole",
