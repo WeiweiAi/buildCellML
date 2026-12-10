@@ -1,329 +1,312 @@
-from libcellml import Model, Parser, Validator, Analyser, AnalyserExternalVariable, Importer, cellmlElementTypeAsString, AnalyserModel
-import json
-from pathlib import Path, PurePath
-from .utilities import get_file
-
 """
 ========
 analyser
 ========
-This module provides functions to parse, validate, resolve imports and analyse a CellML model.
-It also provides functions to get the type of the model.
+Parse, validate, resolve imports, flatten and analyse CellML models.
+
+Every pipeline function returns ``(result, issues)`` where ``issues`` is an
+:class:`~cellml.issues.IssueLog`. ``result`` is ``None`` when the step failed
+(i.e. ``issues.has_errors`` is true). Warnings and messages never cause a
+step to fail.
 
 Functions
 ---------
 * parse_model(filename, strict_mode=False)
-    Parse a CellML file to a CellML model.
+* parse_model_string(content, strict_mode=False)
 * validate_model(model)
-    Validate a CellML model.
-* resolve_imports(model, base_dir,strict_mode=True)
-    Resolve the imports of a CellML model.
-* analyse_model(flatModel,external_variables_dic={})
-    Analyse a flattened CellML model.
-* analyse_model_full(model,base_dir,external_variables_info={},strict_mode=True)
-    Fully validate and analyse a cellml model.
-* get_mtype(analyser)
-    Get the type of the model.
-
+* resolve_imports(model, base_dir, strict_mode=True)
+* flatten_model(model, base_dir, strict_mode=True)
+* analyse_model(flat_model, external_variables=None)
+* analyse_model_full(model, base_dir, external_variables_info=None, strict_mode=True)
+* analyser_variables(analyser_model)
+* get_mtype(analyser_model)
+* find_external_variables(flat_model, external_variables_info)
 """
 
-def _dump_issues(source_method_name: str, logger: Parser | Validator | Importer | Analyser) -> str:
-    """"
-    Dump the issues found by the parser, validator, importer or analyser.
+from __future__ import annotations
+
+import os
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from libcellml import (
+    Analyser,
+    AnalyserExternalVariable,
+    AnalyserModel,
+    AnalyserVariable,
+    Importer,
+    Model,
+    Parser,
+    Validator,
+    Variable,
+)
+
+from .issues import IssueLog, collect_issues
+from .utilities import PathLike, get_file
+
+__all__ = [
+    "parse_model",
+    "parse_model_string",
+    "validate_model",
+    "resolve_imports",
+    "flatten_model",
+    "analyse_model",
+    "analyse_model_full",
+    "analyser_variables",
+    "get_mtype",
+    "find_external_variables",
+]
+
+ExternalVariableInfo = Mapping[str, str]
+"""``{'component': <component name>, 'name': <variable name>}``"""
+
+
+def parse_model_string(content: str, strict_mode: bool = False) -> tuple[Model | None, IssueLog]:
+    """Parse CellML text into a :class:`libcellml.Model`.
 
     Parameters
     ----------
-    source_method_name: str
-        The name of the source method that generated the logger.
-    logger: Parser, Validator, Importer or Analyser
-        The libcellml logger instance.
-
-    Returns
-    -------
-    str
-        The issues found by the logger.
-        The format is for html display.
-        When no issues are found, the string is empty.
+    content:
+        The serialised CellML document.
+    strict_mode:
+        If ``False`` (default) CellML 1.0/1.1 documents are accepted and
+        converted to CellML 2.0 in memory.
     """
+    parser = Parser(strict_mode)
+    model = parser.parseModel(content)
+    issues = collect_issues("parse_model", parser)
+    if issues.has_errors:
+        return None, issues
+    return model, issues
 
-    issues = ''
-    if logger.issueCount() > 0:
-        issue_sum = 'The method "{}" found {} issues:'.format(source_method_name, logger.issueCount())
-        issues=issues+issue_sum+'<br>'
-        for i in range(0, logger.issueCount()):
-            issuei=logger.issue(i).description()
-            issues=issues+issuei+'<br>'
-            issues=issues+'The element type is: '+ cellmlElementTypeAsString(logger.issue(i).item().type())+'<br>'
-            issues=issues+'The reference rule is: '+logger.issue(i).referenceHeading( )+'<br>'
-    return issues
 
-def parse_model(filename: str, strict_mode=False)-> tuple[Model | None, str]:
-    """ 
-    Parse a CellML file to a CellML model.
+def parse_model(filename: PathLike, strict_mode: bool = False) -> tuple[Model | None, IssueLog]:
+    """Parse a CellML file (local path or HTTP(S) URL) into a :class:`libcellml.Model`.
 
-    Parameters
-    ----------
-    filename: str
-        The fullpath of the CellML file or a URL to a remote CellML file.
-    strict_mode: bool, optional
-        Whether to use strict mode to parse the CellML file. Default: False.
-        If False, the parser can parse CellML 1.0 and 1.1 files. TODO: check this
-    
-    Raises
-    ------
-    FileNotFoundError
-        If the CellML file does not exist.
-
-    Returns
-    -------
-    tuple
-        (Model, str)
-        The CellML model and the issues found by the parser.
-        If issues are found, the model could be None.
+    Read errors (missing file, network failure, ...) are reported as an error
+    in the returned :class:`IssueLog` rather than raised.
     """
-
     try:
-        file_contents = get_file(filename)
-        parser = Parser(strict_mode)
-        model = parser.parseModel(file_contents)
-        issues = _dump_issues("parse_model", parser)
-        if issues !='':
-            return model, issues
-        else:
-            issues="parse_model: No issues found!<br>"
-            return model, issues
-    except Exception as e:
-        return None, json.dumps(str(e))
+        content = get_file(filename)
+    except (OSError, ValueError, UnicodeDecodeError) as err:
+        issues = IssueLog()
+        issues.error("parse_model", f"Unable to read '{filename}': {err}")
+        return None, issues
+    return parse_model_string(content, strict_mode)
 
-def validate_model(model:Model) -> tuple[bool, str]:
-    """ 
-    Validate a CellML model.
-    
-    Parameters
-    ----------
-    model: Model
-        The CellML model to be validated.
 
-    Returns
-    -------
-    tuple
-        (bool, str)
-        Whether the model is valid and the issues found by the validator.
-        If issues are found, the model is not valid (False).
-    """
+def validate_model(model: Model) -> tuple[bool, IssueLog]:
+    """Validate a CellML model. Returns ``(is_valid, issues)``."""
     validator = Validator()
     validator.validateModel(model)
-    issues = _dump_issues("validate_model", validator)
-    if issues=='':
-        issues="validate_model: No issues found!<br>"
-        return True, issues
-    else:
-        return False, issues
+    issues = collect_issues("validate_model", validator)
+    return not issues.has_errors, issues
 
-def resolve_imports(model:Model, base_dir: str|Path,strict_mode=True)-> tuple[Importer | None, str]:
-    """ 
-    Resolve the imports of a CellML model.
-    
+
+def resolve_imports(
+    model: Model, base_dir: PathLike, strict_mode: bool = True
+) -> tuple[Importer | None, IssueLog]:
+    """Resolve the imports of ``model`` relative to ``base_dir``.
+
     Parameters
     ----------
-    model: Model
-        The CellML model for which the import needs to be resolved.
-    base_dir: str
-        The full path to the directory that import URLs are relative to.
-    strict_mode: bool, optional
-        Whether to use strict mode to resolve imports. Default: True.
+    base_dir:
+        Directory (or URL prefix) that relative import URLs are resolved
+        against. Use :func:`cellml.utilities.base_dir_of` to derive it from
+        a model file path.
 
     Returns
     -------
-    tuple
-        (Importer, str)
-        The Importer instance and the issues found by the importer.
-        If issues are found, the importer is None.
+    (Importer | None, IssueLog)
+        The importer, or ``None`` if errors occurred or imports remain
+        unresolved.
     """
+    if not isinstance(base_dir, (str, os.PathLike)):
+        raise TypeError(f"base_dir must be a str or path-like object, not {type(base_dir).__name__}")
 
     importer = Importer(strict_mode)
-    # check if base_dir is a string
-    if not isinstance(base_dir, str):
-        if isinstance(base_dir, Path):
-            base_dir = str(base_dir)
-        elif isinstance(base_dir,PurePath):
-            base_dir = str(base_dir)
-        else:
-            raise TypeError('The base_dir should be a string or a Path object.')
-
-    importer.resolveImports(model, base_dir)
-    issues = _dump_issues("resolve_imports", importer)
-    if issues=='' and (not model.hasUnresolvedImports()):
-        issues="resolve_imports: No issues found!<br>"
-        return importer, issues
-    else:
-        if model.hasUnresolvedImports():
-            issues=issues+"resolve_imports: The model has unresolved imports!<br>"
-            for i in model.importRequirements():
-                issues=issues+"Import requirement: "+i+'<br>'
+    importer.resolveImports(model, os.fspath(base_dir))
+    issues = collect_issues("resolve_imports", importer)
+    if model.hasUnresolvedImports():
+        issues.error("resolve_imports", "The model has unresolved imports.")
+        for requirement in model.importRequirements():
+            issues.error("resolve_imports", f"Import requirement: {requirement}")
+    if issues.has_errors:
         return None, issues
+    return importer, issues
 
-def flatten_model(model:Model, base_dir: str|Path,strict_mode=True)-> tuple[Model | None, str]:
-    """ 
-    Flatten a CellML model.
-    
-    Parameters
-    ----------
-    model: Model
-        The CellML model to be flattened.
-    base_dir: str
-        The full path to the directory that import URLs are relative to.
-    strict_mode: bool, optional
-        Whether to use strict mode to resolve imports. Default: True.
 
-    Returns
-    -------
-    tuple
-        (Model, str)
-        The flattened CellML model and the issues found by the importer.
-        If issues are found, the flattened model is None.
+def flatten_model(
+    model: Model, base_dir: PathLike, strict_mode: bool = True
+) -> tuple[Model | None, IssueLog]:
+    """Resolve imports, validate and flatten ``model``.
+
+    The input model is not modified; a new flattened model is returned.
     """
-    importer,issues=resolve_imports(model, base_dir,strict_mode)
-    if importer:
-        modelIsValid, issues_validate=validate_model(model)
-        if not modelIsValid:
-            return None, issues_validate+issues+"flatten_model: The model is not valid! <br> "
-        flatModel=importer.flattenModel(model)
-        if not flatModel:
-            return None, issues_validate+issues+"flatten_model: Unable to flatten the model! <br> "
-        else:
-            return flatModel, issues_validate+issues
-    else:
+    importer, issues = resolve_imports(model, base_dir, strict_mode)
+    if importer is None:
         return None, issues
 
-def analyse_model(flatModel:Model,external_variables_dic:dict={})-> tuple[AnalyserModel | None, str]:
-    """ 
-    Analyse a flattened CellML model.
-    
+    is_valid, validate_issues = validate_model(model)
+    issues += validate_issues
+    if not is_valid:
+        issues.error("flatten_model", "The model is not valid.")
+        return None, issues
+
+    flat_model = importer.flattenModel(model)
+    issues += collect_issues("flatten_model", importer)
+    if flat_model is None:
+        issues.error("flatten_model", "Unable to flatten the model.")
+        return None, issues
+    return flat_model, issues
+
+
+def analyse_model(
+    flat_model: Model,
+    external_variables: Mapping[Variable, Iterable[Variable]] | None = None,
+) -> tuple[AnalyserModel | None, IssueLog]:
+    """Analyse a flattened CellML model.
+
     Parameters
     ----------
-    flatModel: Model
-        The flattened CellML model.
-    external_variables_dic: dict, optional
-        The dictionary of external variables in the flattened model,
-        in the format of {external_variable:[dependency1,dependency2]}.
-
-    Returns
-    -------
-    tuple
-        (AnalyserModel, str)
-        The AnalyserModel instance and the issues found by the analyser.
-        If issues are found, the analyser is None.
-    """ 
+    flat_model:
+        A flattened model (no imports).
+    external_variables:
+        ``{external_variable: [dependency, ...]}`` where all keys and values
+        are :class:`libcellml.Variable` objects of ``flat_model``.
+    """
+    issues = IssueLog()
+    if flat_model.hasImports():
+        issues.error("analyse_model", "The model has imports; flatten it before analysing.")
+        return None, issues
 
     analyser = Analyser()
-    for external_variable in external_variables_dic.keys():
-        aev=AnalyserExternalVariable(external_variable)
-        for dependency in external_variables_dic[external_variable]:
+    for variable, dependencies in (external_variables or {}).items():
+        aev = AnalyserExternalVariable(variable)
+        for dependency in dependencies:
             aev.addDependency(dependency)
-        if not analyser.addExternalVariable(aev):        
-            return None, "analyse_model: Unable to add external variable {} to the analyser! <br> ".format(external_variable.name())	
-    analyser.analyseModel(flatModel)
-    issues = _dump_issues("analyse_model", analyser)
+        if not analyser.addExternalVariable(aev):
+            issues.error(
+                "analyse_model",
+                f"Unable to add external variable '{variable.name()}' to the analyser.",
+            )
+            return None, issues
+
+    analyser.analyseModel(flat_model)
+    issues += collect_issues("analyse_model", analyser)
     analyser_model = analyser.analyserModel()
-    if issues=='':
-        return analyser_model, issues
-    else:
-        return None, issues # TODO: need to check when analyser is not None and issues is not empty.
-        #return None, issues
-    
-def analyse_model_full(model:Model,base_dir: str|Path,external_variables_info={},strict_mode=True)-> tuple[AnalyserModel | None, str]:
-    """ 
-    Fully validate and analyse a cellml model.
-   
-    Parameters
-    ----------
-    model: Model
-        The CellML model to be analysed.
-    base_dir: str
-        The full path to the directory that import URLs are relative to.
-    external_variables_info: dict, optional
-        The external variables to be specified, in the format of {id:{'component': , 'name': }}
-    strict_mode: bool, optional
-        Whether to use strict mode to resolve imports. Default: True.
-
-    Returns
-    -------
-    tuple
-        (AnalyserModel, str)
-        The AnalyserModel instance and the issues found by the analysing process.
-        If issues are found, the analyser is None.
-    """
-    importer,issues=resolve_imports(model, base_dir,strict_mode)
-    if importer:
-        modelIsValid, issues_validate=validate_model(model)
-        if not modelIsValid:
-            return None, issues+issues_validate+"analyse_model_full: The model is not valid! <br> "
-        try:
-            external_variables_dic=_ext_var_dic(model,external_variables_info)
-        except ValueError as err:
-            return None, json.dumps(str(err))          
-
-        analyser_model,issues_analyse=analyse_model(model,external_variables_dic)
-        if analyser_model:
-            return analyser_model, issues+issues_validate+issues_analyse
-        else:
-            return None, issues+issues_validate+issues_analyse+"analyse_model_full: Unable to analyse the model! <br> "
-    else:
+    if issues.has_errors or analyser_model is None or not analyser_model.isValid():
+        mtype = get_mtype(analyser_model) if analyser_model is not None else "unknown"
+        issues.error("analyse_model", f"Unable to analyse the model (model type: {mtype}).")
         return None, issues
+    return analyser_model, issues
 
-def get_mtype(analyser):
-    """ Get the type of the model.
-    
+
+def find_external_variables(
+    flat_model: Model,
+    external_variables_info: Mapping[Any, ExternalVariableInfo] | Iterable[ExternalVariableInfo],
+) -> dict[Variable, list[Variable]]:
+    """Look up external variables in ``flat_model``.
+
     Parameters
     ----------
-    analyser: Analyser
-        The Analyser instance of the CellML model.
-
-    Returns
-    -------
-    str
-        The type of the model.
-        The type can be 'unknown', 'algebraic', 'dae', 'invalid', 'nla', 'ode', 
-        'overconstrained', 'underconstrainted' or 'unsuitably_constrained'.
-        Refer to https://libcellml.org/documentation/v0.5.0/api/classlibcellml_1_1AnalyserModel
-  
-    """
-    return AnalyserModel.typeAsString(analyser.model().type())
-    
-def _ext_var_dic(flatModel,external_variables_info):
-    """
-    Create a dictionary of external variables in the flattened model.
-    
-    Parameters
-    ----------
-    flatModel: Model
-        The flattened CellML model.
-    external_variables_info: dict
-        The external variables to be specified, in the format of {id:{'component': , 'name': }}
-
-    Raises
-    ------
-    ValueError
-        If an external variable is not found in the flattened model.
+    external_variables_info:
+        Either ``{id: {'component': ..., 'name': ...}}`` or an iterable of
+        ``{'component': ..., 'name': ...}`` mappings.
 
     Returns
     -------
     dict
-        The dictionary of external variables in the flattened model, in the format of {external_variable:[]}
-    
-    Notes
-    -----
-        No dependency is specified for the external variables.
+        ``{variable: []}`` (no dependencies), suitable for :func:`analyse_model`.
+
+    Raises
+    ------
+    ValueError
+        If a component or variable cannot be found, or an entry is malformed.
     """
+    entries = (
+        external_variables_info.values()
+        if isinstance(external_variables_info, Mapping)
+        else external_variables_info
+    )
+    result: dict[Variable, list[Variable]] = {}
+    for info in entries:
+        try:
+            component_name, variable_name = info["component"], info["name"]
+        except (KeyError, TypeError) as err:
+            raise ValueError(
+                f"External variable info must have 'component' and 'name' keys, got {info!r}"
+            ) from err
+        # TODO: consider equivalent variables in other components.
+        component = flat_model.component(component_name, True)
+        variable = component.variable(variable_name) if component is not None else None
+        if variable is None:
+            raise ValueError(
+                f"External variable '{variable_name}' in component '{component_name}' "
+                "was not found in the flattened model."
+            )
+        result[variable] = []
+    return result
 
-    external_variables_dic={}
-    for _, ext_var_info in external_variables_info.items():
-        flat_ext_var=flatModel.component(ext_var_info['component']).variable(ext_var_info['name']) # TODO: check if equivalent variables should be considered
-        if flat_ext_var:
-           external_variables_dic[flat_ext_var]=[]
-        else:
-            raise ValueError ("The external variable {} in component {} is not found in the flattened model!"
-                              .format(ext_var_info['component'],ext_var_info['name']))
 
-    return external_variables_dic
+def analyse_model_full(
+    model: Model,
+    base_dir: PathLike,
+    external_variables_info: Mapping[Any, ExternalVariableInfo]
+    | Iterable[ExternalVariableInfo]
+    | None = None,
+    strict_mode: bool = True,
+) -> tuple[AnalyserModel | None, IssueLog]:
+    """Resolve imports, validate, flatten and analyse ``model``.
+
+    Parameters
+    ----------
+    model:
+        The CellML model (may contain imports).
+    base_dir:
+        Directory that import URLs are relative to.
+    external_variables_info:
+        External variables, as ``{id: {'component': ..., 'name': ...}}``.
+        Components and names refer to the *flattened* model.
+    strict_mode:
+        Whether imported models must be CellML 2.0.
+    """
+    flat_model, issues = flatten_model(model, base_dir, strict_mode)
+    if flat_model is None:
+        return None, issues
+
+    try:
+        external_variables = find_external_variables(flat_model, external_variables_info or {})
+    except ValueError as err:
+        issues.error("analyse_model_full", str(err))
+        return None, issues
+
+    analyser_model, analyse_issues = analyse_model(flat_model, external_variables)
+    return analyser_model, issues + analyse_issues
+
+
+def analyser_variables(analyser_model: AnalyserModel) -> list[AnalyserVariable]:
+    """Return every variable of an analysed model.
+
+    The variable of integration comes first (if the model has one), then
+    states, constants, computed constants, algebraic and external variables.
+    """
+    voi = analyser_model.voi()
+    return [
+        *([voi] if voi is not None else []),
+        *analyser_model.states(),
+        *analyser_model.constants(),
+        *analyser_model.computedConstants(),
+        *analyser_model.algebraicVariables(),
+        *analyser_model.externalVariables(),
+    ]
+
+
+def get_mtype(analyser_model: AnalyserModel) -> str:
+    """Return the model type as a string.
+
+    One of ``'unknown'``, ``'algebraic'``, ``'dae'``, ``'invalid'``, ``'nla'``,
+    ``'ode'``, ``'overconstrained'``, ``'underconstrained'`` or
+    ``'unsuitably_constrained'``.
+    """
+    return AnalyserModel.typeAsString(analyser_model.type())

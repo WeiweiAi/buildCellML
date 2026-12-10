@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>%%TITLE%% - CellML model graph</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --panel: #f6f7f9; --text: #1d2330; --muted: #5d6677; --line: #d5d9e0;
+    --accent: #2563eb; --box: #eef2f8; --box-line: #9aa7bd; --edge: #7b8698; --node: #4f7cc4;
+    --match: #e11d48;
+    --t-variable_of_integration: #7d8590; --t-state: #d1495b; --t-constant: #e0a030;
+    --t-computed_constant: #b9770e; --t-algebraic_variable: #00798c; --t-external_variable: #7a52a8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --panel: #1c2027; --text: #e6e9ef; --muted: #9aa3b2; --line: #323946;
+      --accent: #6ea0ff; --box: #1f2530; --box-line: #5b6880; --edge: #8490a4; --node: #6f9be0;
+      --match: #ff5c7f;
+      --t-variable_of_integration: #9aa3b2; --t-state: #f0707f; --t-constant: #f0b849;
+      --t-computed_constant: #d99a3a; --t-algebraic_variable: #35b5c9; --t-external_variable: #b08ae0;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 12px;
+           border-bottom: 1px solid var(--line); background: var(--panel); }
+  h1 { font-size: 15px; margin: 0 6px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+  .tabs { display: flex; }
+  button, select, input[type=search] { font: inherit; color: var(--text); background: var(--bg);
+           border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; color: var(--muted); opacity: .6; }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible {
+           outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tabs button { border-radius: 0; margin-left: -1px; }
+  .tabs button:first-child { border-radius: 6px 0 0 6px; margin-left: 0; }
+  .tabs button:last-child { border-radius: 0 6px 6px 0; }
+  .tabs button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+  label { color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+  input[type=search] { width: 170px; }
+  .spacer { flex: 1; }
+  main { flex: 1; display: flex; min-height: 0; }
+  #cy { flex: 1; min-width: 0; }
+  aside { width: 300px; border-left: 1px solid var(--line); background: var(--panel);
+          padding: 12px; overflow: auto; }
+  aside h2 { font-size: 15px; margin: 0 0 2px; overflow-wrap: anywhere; }
+  aside h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted);
+             margin: 14px 0 4px; }
+  aside .kind { color: var(--muted); margin-bottom: 8px; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  ul { margin: 0; padding-left: 18px; }
+  a { color: var(--accent); cursor: pointer; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  #notice { padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--line);
+            color: var(--muted); }
+  #notice:empty { display: none; }
+  #legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  #legend span { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+  #legend i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .hint { color: var(--muted); }
+  @media (max-width: 700px) { main { flex-direction: column; }
+    aside { width: auto; max-height: 40%; border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div class="tabs" role="group" aria-label="View">
+    <button type="button" data-view="components">Components</button>
+    <button type="button" data-view="variables">Variables</button>
+    <button type="button" data-view="equations">Equations</button>
+  </div>
+  <label><input type="checkbox" id="group" checked> Group by component</label>
+  <label>Layout
+    <select id="layout">
+      <option value="auto">Auto</option>
+      <option value="tidy">Tidy</option>
+      <option value="cose">Force</option>
+      <option value="breadthfirst">Layers</option>
+      <option value="concentric">Concentric</option>
+      <option value="circle">Circle</option>
+      <option value="grid">Grid</option>
+    </select>
+  </label>
+  <button type="button" id="fit">Fit</button>
+  <span class="spacer"></span>
+  <div id="legend"></div>
+  <input type="search" id="search" placeholder="Find by name" aria-label="Find by name">
+</header>
+<div id="notice"></div>
+<main>
+  <div id="cy" role="img" aria-label="Graph of the model"></div>
+  <aside id="details" aria-live="polite"></aside>
+</main>
+<script type="application/json" id="graph-data">%%GRAPH_JSON%%</script>
+<script>%%CYTOSCAPE_JS%%</script>
+<script>
+(function () {
+  "use strict";
+  var graph = JSON.parse(document.getElementById("graph-data").textContent);
+  var VIEWS = ["components", "variables", "equations"];
+  var TYPES = ["variable_of_integration", "state", "constant", "computed_constant",
+               "algebraic_variable", "external_variable"];
+  var HINTS = {
+    components: "Boxes are components, nested by encapsulation. A line joins two components that share connected variables; its number is how many. Connections between a component and the ones inside it are not drawn: click the component to list them.",
+    variables: "Circles are variables inside their component. A line joins two variables that are connected (equivalent).",
+    equations: "An arrow from A to B means A is used to compute B. Connected variables are shown once."
+  };
+  var EDGE_WORDS = {
+    connection: ["Connected to", "Connected to"],
+    equivalence: ["Equivalent to", "Equivalent to"],
+    dependency: ["Used to compute", "Computed from"]
+  };
+  var cy = null, current = null;
+
+  function $(id) { return document.getElementById(id); }
+  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+  function el(tag, text) { var e = document.createElement(tag); if (text != null) e.textContent = text; return e; }
+  function words(key) { return String(key).replace(/_/g, " "); }
+
+  function style() {
+    var rules = [
+      { selector: "node", style: {
+          "label": "data(label)", "color": css("--text"), "font-size": 12,
+          "background-color": css("--node"), "width": 22, "height": 22,
+          "text-valign": "bottom", "text-margin-y": 4, "text-wrap": "ellipsis", "text-max-width": 160,
+          "border-width": 0 } },
+      { selector: "node[kind = 'component'], node[kind = 'import']", style: {
+          "shape": "round-rectangle", "background-color": css("--box"), "border-width": 1.5,
+          "border-color": css("--box-line"), "width": "data(w)", "height": 34,
+          "text-valign": "center", "text-margin-y": 0, "font-weight": 600, "padding": 14 } },
+      { selector: "node[kind = 'import']", style: { "border-style": "dashed" } },
+      { selector: ":parent", style: { "text-valign": "top", "text-margin-y": -4 } },
+      { selector: "node[?resets]", style: { "shape": "diamond", "width": 26, "height": 26 } },
+      { selector: "edge", style: {
+          "width": 1.5, "line-color": css("--edge"), "curve-style": "bezier",
+          "target-arrow-color": css("--edge"), "color": css("--text"), "font-size": 11,
+          "text-background-color": css("--bg"), "text-background-opacity": 1, "text-background-padding": 2 } },
+      { selector: "edge[kind = 'connection']", style: { "label": "data(count)", "width": 2 } },
+      { selector: "edge[kind = 'dependency']", style: { "target-arrow-shape": "triangle", "arrow-scale": 1.1 } },
+      { selector: ".nested", style: { "display": "none" } },
+      { selector: ".dim", style: { "opacity": 0.15 } },
+      { selector: ".match", style: { "border-width": 3, "border-color": css("--match") } },
+      { selector: "node:selected", style: { "border-width": 3, "border-color": css("--accent") } },
+      { selector: "edge:selected", style: { "line-color": css("--accent"),
+          "target-arrow-color": css("--accent"), "width": 3 } }
+    ];
+    TYPES.forEach(function (t) {
+      rules.splice(4, 0, { selector: "node[type = '" + t + "']", style: { "background-color": css("--t-" + t) } });
+    });
+    return rules;
+  }
+
+  function elements(view, grouped) {
+    var out = [];
+    view.nodes.forEach(function (n) {
+      var box = n.kind !== "variable";
+      if (!grouped && box && current !== "components") return;
+      var data = { id: n.id, label: n.label, kind: n.kind, info: n.data,
+                   w: Math.max(70, n.label.length * 8 + 24) };
+      if (grouped && n.parent) data.parent = n.parent;
+      if (n.data.type) data.type = n.data.type;
+      if (n.data.resets) data.resets = true;
+      if (!grouped && !box && n.parent) data.label = n.parent + "." + n.label;
+      out.push({ group: "nodes", data: data });
+    });
+    view.edges.forEach(function (e, i) {
+      out.push({ group: "edges", data: { id: "e" + i, source: e.source, target: e.target,
+                 kind: e.kind, info: e.data, count: e.data.count } });
+    });
+    return out;
+  }
+
+  // Nested rows: each box lays out what it contains left to right, wrapping
+  // to keep a roughly screen-shaped block. Always gives the same picture.
+  function tidyPositions() {
+    var GAP = 34, BOX_GAP = 60, PAD = 16, HEAD = 22, positions = {};
+    function pack(nodes) {
+      var items = nodes.map(measure);
+      items.sort(function (a, b) { return (a.box - b.box) || (b.h - a.h); });
+      var area = 0, widest = 0;
+      items.forEach(function (it) { area += (it.w + GAP) * (it.h + GAP); widest = Math.max(widest, it.w); });
+      var limit = Math.max(widest, Math.sqrt(area) * 1.5);
+      var x = 0, y = 0, rowHeight = 0, width = 0, wasBox = false;
+      items.forEach(function (it, i) {
+        var gap = it.box ? BOX_GAP : GAP;
+        if (i && (x + it.w > limit || it.box !== wasBox)) { x = 0; y += rowHeight + gap; rowHeight = 0; }
+        it.x = x; it.y = y; wasBox = it.box;
+        x += it.w + gap; rowHeight = Math.max(rowHeight, it.h); width = Math.max(width, x - gap);
+      });
+      return { w: width, h: y + rowHeight, items: items };
+    }
+    function measure(node) {
+      var kids = node.children(), isBox = node.data("kind") !== "variable" ? 1 : 0;
+      if (!kids.length) {
+        var w = isBox ? node.data("w") : Math.min(170, Math.max(64, node.data("label").length * 7 + 16));
+        return { node: node, box: isBox, w: w, h: isBox ? 34 : 46 };
+      }
+      var inner = pack(kids.toArray());
+      return { node: node, box: 1, w: inner.w + 2 * PAD, h: inner.h + 2 * PAD + HEAD, inner: inner };
+    }
+    function place(block, x0, y0) {
+      block.items.forEach(function (it) {
+        if (it.inner) place(it.inner, x0 + it.x + PAD, y0 + it.y + PAD + HEAD);
+        else positions[it.node.id()] = { x: x0 + it.x + it.w / 2, y: y0 + it.y + (it.box ? 17 : 12) };
+      });
+    }
+    place(pack(cy.nodes().orphans().toArray()), 0, 0);
+    return positions;
+  }
+
+  // Fit everything in view, but do not blow a small model up to fill the page.
+  function fit() {
+    cy.fit(undefined, 30);
+    if (cy.zoom() > 1.4) { cy.zoom(1.4); cy.center(); }
+  }
+
+  function layout() {
+    var name = $("layout").value;
+    var grouped = $("group").checked || current === "components";
+    if (name === "auto") name = grouped ? "tidy" : (current === "equations" ? "breadthfirst" : "tidy");
+    if (name === "tidy") {
+      var positions = tidyPositions();
+      cy.layout({ name: "preset", fit: false,
+                  positions: function (node) { return positions[node.id()]; } }).run();
+      fit();
+      return;
+    }
+    var big = cy.nodes().length > 400;
+    var options = { name: name, animate: false, padding: 30, fit: false, nodeDimensionsIncludeLabels: true, stop: fit };
+    if (name === "cose") {
+      options.idealEdgeLength = function () { return 90; };
+      options.nodeRepulsion = function () { return 9000; };
+      options.nestingFactor = 1.1;
+      options.numIter = big ? 300 : 1500;
+      options.randomize = true;
+    }
+    if (name === "breadthfirst") { options.directed = true; options.spacingFactor = 1.1; }
+    cy.layout(options).run();
+  }
+
+  function show(name) {
+    if (!graph.views[name]) return;
+    current = name;
+    document.querySelectorAll(".tabs button").forEach(function (b) {
+      b.setAttribute("aria-pressed", String(b.dataset.view === name));
+    });
+    $("group").disabled = name === "components";
+    $("search").value = "";
+    cy.elements().remove();
+    cy.add(elements(graph.views[name], $("group").checked || name === "components"));
+    // A line between a box and a box inside it cannot be drawn sensibly;
+    // those connections are listed in the details panel.
+    cy.edges().filter(function (e) {
+      return e.source().ancestors().contains(e.target()) || e.target().ancestors().contains(e.source());
+    }).addClass("nested");
+    layout();
+    legend();
+    overview();
+  }
+
+  function legend() {
+    var box = $("legend");
+    box.textContent = "";
+    if (current !== "equations") return;
+    var used = {};
+    cy.nodes().forEach(function (n) { if (n.data("type")) used[n.data("type")] = true; });
+    TYPES.forEach(function (t) {
+      if (!used[t]) return;
+      var item = el("span"), dot = el("i");
+      dot.style.background = css("--t-" + t);
+      item.appendChild(dot);
+      item.appendChild(document.createTextNode(words(t)));
+      box.appendChild(item);
+    });
+  }
+
+  function link(node) {
+    var a = el("a", node.data("id"));
+    a.tabIndex = 0;
+    a.setAttribute("role", "button");
+    function go() { cy.elements().unselect(); node.select(); cy.animate({ center: { eles: node } }, { duration: 200 }); describe(node); }
+    a.addEventListener("click", go);
+    a.addEventListener("keydown", function (ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); go(); } });
+    return a;
+  }
+
+  function properties(panel, info) {
+    var dl = el("dl"), lists = [];
+    Object.keys(info || {}).forEach(function (key) {
+      var value = info[key];
+      if (value === "" || value == null) return;
+      if (Array.isArray(value)) { if (value.length) lists.push([key, value]); return; }
+      dl.appendChild(el("dt", words(key)));
+      dl.appendChild(el("dd", value === true ? "yes" : value === false ? "no" : key === "type" ? words(value) : String(value)));
+    });
+    if (dl.children.length) panel.appendChild(dl);
+    lists.forEach(function (pair) {
+      panel.appendChild(el("h3", words(pair[0])));
+      var ul = el("ul");
+      pair[1].forEach(function (item) {
+        ul.appendChild(el("li", typeof item === "object"
+          ? Object.keys(item).map(function (k) { return words(k) + ": " + item[k]; }).join(", ")
+          : String(item)));
+      });
+      panel.appendChild(ul);
+    });
+  }
+
+  function neighbours(panel, title, nodes) {
+    if (!nodes.length) return;
+    panel.appendChild(el("h3", title + " (" + nodes.length + ")"));
+    var ul = el("ul");
+    nodes.sort(function (a, b) { return a.data("id") < b.data("id") ? -1 : 1; })
+         .forEach(function (n) { var li = el("li"); li.appendChild(link(n)); ul.appendChild(li); });
+    panel.appendChild(ul);
+  }
+
+  function describe(target) {
+    var panel = $("details");
+    panel.textContent = "";
+    if (target.isNode()) {
+      panel.appendChild(el("h2", target.data("id")));
+      panel.appendChild(el("div", target.data("kind") === "import" ? "imported component" : target.data("kind"))).className = "kind";
+      properties(panel, target.data("info"));
+      var children = target.children().toArray();
+      neighbours(panel, "Contains", children);
+      Object.keys(EDGE_WORDS).forEach(function (kind) {
+        var out = target.outgoers("edge[kind = '" + kind + "']").targets().toArray();
+        var inn = target.incomers("edge[kind = '" + kind + "']").sources().toArray();
+        if (kind === "dependency") {
+          neighbours(panel, EDGE_WORDS[kind][1], inn);
+          neighbours(panel, EDGE_WORDS[kind][0], out);
+        } else {
+          neighbours(panel, EDGE_WORDS[kind][0], out.concat(inn));
+        }
+      });
+    } else {
+      var arrow = target.data("kind") === "dependency" ? " → " : " — ";
+      panel.appendChild(el("h2", target.data("source") + arrow + target.data("target")));
+      panel.appendChild(el("div", target.data("kind"))).className = "kind";
+      properties(panel, target.data("info"));
+      neighbours(panel, "Ends", [target.source(), target.target()]);
+    }
+  }
+
+  function overview() {
+    var panel = $("details");
+    panel.textContent = "";
+    panel.appendChild(el("h2", graph.name || "(unnamed model)"));
+    panel.appendChild(el("div", current + " view")).className = "kind";
+    panel.appendChild(el("p", HINTS[current])).className = "hint";
+    var dl = el("dl");
+    [["components", "node[kind = 'component']"], ["imported components", "node[kind = 'import']"],
+     ["variables", "node[kind = 'variable']"], ["links", "edge"]].forEach(function (row) {
+      var count = cy.elements(row[1]).length;
+      if (!count) return;
+      dl.appendChild(el("dt", row[0]));
+      dl.appendChild(el("dd", String(count)));
+    });
+    panel.appendChild(dl);
+    panel.appendChild(el("p", "Click a box, circle or line for details. Drag to move, scroll to zoom.")).className = "hint";
+  }
+
+  function search() {
+    var text = $("search").value.trim().toLowerCase();
+    cy.elements().removeClass("dim match");
+    if (!text) return cy.collection();
+    var hits = cy.nodes().filter(function (n) {
+      return n.data("id").toLowerCase().indexOf(text) >= 0 || n.data("label").toLowerCase().indexOf(text) >= 0;
+    });
+    cy.elements().not(hits).not(hits.ancestors()).addClass("dim");
+    hits.addClass("match");
+    return hits;
+  }
+
+  $("title").textContent = graph.name || "(unnamed model)";
+  var missing = Object.keys(graph.unavailable || {});
+  if (missing.length) {
+    $("notice").textContent = missing.map(function (name) {
+      return "The " + name + " view is not available: " + graph.unavailable[name];
+    }).join(". ") + ".";
+  }
+  cy = cytoscape({ container: $("cy"), style: style(), wheelSensitivity: 0.3, minZoom: 0.05, maxZoom: 4 });
+  cy.on("tap", function (ev) { if (ev.target === cy) overview(); else describe(ev.target); });
+  document.querySelectorAll(".tabs button").forEach(function (b) {
+    if (!graph.views[b.dataset.view]) {
+      b.disabled = true;
+      b.title = (graph.unavailable || {})[b.dataset.view] || "Not available";
+    }
+    b.addEventListener("click", function () { show(b.dataset.view); });
+  });
+  $("group").addEventListener("change", function () { show(current); });
+  $("layout").addEventListener("change", layout);
+  $("fit").addEventListener("click", fit);
+  $("search").addEventListener("input", search);
+  $("search").addEventListener("keydown", function (ev) {
+    if (ev.key !== "Enter") return;
+    var hits = search();
+    if (hits.length) cy.animate({ fit: { eles: hits, padding: 80 } }, { duration: 200 });
+  });
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () {
+    cy.style(style()); legend();
+  });
+  window.addEventListener("resize", function () { cy.resize(); });
+  // "page.html#equations" opens on that view.
+  var wanted = location.hash.slice(1);
+  show(graph.views[wanted] ? wanted : VIEWS.filter(function (name) { return graph.views[name]; })[0]);
+})();
+</script>
+</body>
+</html>

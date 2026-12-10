@@ -1,0 +1,5 @@
+@prefix sio: <http://semanticscience.org/resource/> .
+@prefix opb: <http://identifiers.org/opb/> .
+
+<./baseline_units.cellml#volt_units> sio:SIO_000222 opb:OPB_00506 .
+<./baseline_units.cellml#per_second> sio:SIO_000222 opb:OPB_99999 .

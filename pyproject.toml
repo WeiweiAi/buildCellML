@@ -1,0 +1,43 @@
+[project]
+name = "buildcellml"
+version = "0.2.0"
+description = "Utilities to parse, validate, flatten, analyse, annotate, classify and generate code from CellML models (built on libcellml)."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Weiwei Ai" }]
+requires-python = ">=3.12"
+keywords = ["cellml", "libcellml", "systems biology", "bond graph", "modelling"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "libcellml>=0.7.2",
+    "rdflib>=7.0",
+]
+
+[project.scripts]
+buildcellml = "cellml.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["cellml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+markers = ["network: needs internet access (deselect with -m 'not network')"]

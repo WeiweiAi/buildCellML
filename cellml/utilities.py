@@ -1,98 +1,108 @@
+"""
+File and URL helpers used across the package.
+
+These helpers never prompt the user and never print: failures are raised as
+exceptions so callers (scripts, notebooks, web services) decide how to react.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
 import urllib.request
-import urllib.error
-from urllib.parse import ParseResult, urlparse
 from pathlib import Path
-from typing import Optional
+from urllib.parse import ParseResult, urljoin, urlparse
 
-def is_web_url(file_path: str) -> Optional[ParseResult]:
-    """
-    Safely checks if a provided string is a valid HTTP/HTTPS web URL.
-    
-    Args:
-        file_path (str): The file path or URL to check.
-        
-    Returns:
-        Optional[ParseResult]: The parsed URL object if it's a valid web URL, None otherwise.
-        The object includes: scheme, netloc, path, params, query, fragment
-    """
-    clean_path = file_path.strip()    
+__all__ = [
+    "PathLike",
+    "is_web_url",
+    "get_file",
+    "base_dir_of",
+    "validate_file_path",
+    "write_text",
+]
+
+logger = logging.getLogger(__name__)
+
+PathLike = str | os.PathLike[str]
+
+
+def is_web_url(file_path: PathLike) -> ParseResult | None:
+    """Return the parsed URL if ``file_path`` is an HTTP(S) URL, else ``None``."""
+    if not isinstance(file_path, str):
+        return None
     try:
-        # Parse the URL into its core components (scheme, network location, etc.)
-        result = urlparse(clean_path)
-        # Ensure it has both an acceptable web protocol and a domain name
-        if result.scheme in ['http', 'https'] and bool(result.netloc):
-            return result
+        result = urlparse(file_path.strip())
     except ValueError:
-        # Catch cases where the string is completely malformed
-        raise ValueError(f"Invalid URL format: {clean_path}")
-
+        return None
+    if result.scheme in ("http", "https") and result.netloc:
+        return result
     return None
 
-def get_file(file_path: str, timeout_seconds: int = 15) -> str | None:
-    """
-    Takes a URL or a local file path and loads its contents into a reusable 
-    in-memory byte buffer. 
-    
-    Args:
-        file_path (str): The local file path or remote URL.
-        timeout_seconds (int): Maximum time to wait for a web response.
-        
-    Returns:
-        str | None: The contents of the file, or None if an error occurs.
-    """
-    clean_path = file_path.strip()
-    
-    if is_web_url(clean_path):
-        print(f"Downloading {clean_path}...")
-        try:
-            # Added a timeout to prevent the script from hanging on unresponsive servers
-            with urllib.request.urlopen(clean_path, timeout=timeout_seconds) as response:
-                return response.read().decode('utf-8')
-        except urllib.error.URLError as e:
-            print(f"Network error while downloading {clean_path}: {e}")
-        except Exception as e:
-            print(f"Unexpected error occurred while downloading {clean_path}: {e}")
-        return None    
-    else:
-        # If it is not a web URL, treat it as a local file path
-        try:
-            with open(Path(clean_path), 'r') as f:
-                return f.read()
-        except FileNotFoundError:
-            print(f"Error: Local file not found - {clean_path}")
-        except PermissionError:
-            print(f"Error: Permission denied when trying to read - {clean_path}")
-        except Exception as e:
-            print(f"Unexpected error occurred while reading {clean_path}: {e}")
-        return None
 
-def validate_file_path(file_path: str) -> Path | None:
-    """
-    Validates whether the provided file path is a valid.
-    
-    Args:
-        file_path (str): The file path .
-        
-    Returns:
-        Path | None: The validated file path, or None if it is invalid.
-    """
-    file_path_ = Path(file_path.strip())
+def get_file(file_path: PathLike, timeout_seconds: float = 15) -> str:
+    """Read the text of a local file or an HTTP(S) URL.
 
-    if file_path_.exists():
-        # ask user if they want to overwrite the file
-        overwrite = input(f"Warning: '{file_path_}' already exists! Do you want to overwrite it? (y/n): ").strip().lower()
-        if overwrite != 'y':
-            print("Operation cancelled by user.")
-            return None
-    else:
-        # Check if the parent directory exists; if not, create it
-        if not file_path_.parent.exists():
+    Raises
+    ------
+    FileNotFoundError, PermissionError, OSError
+        If a local file cannot be read.
+    urllib.error.URLError
+        If a remote file cannot be downloaded.
+    """
+    if url := is_web_url(file_path):
+        logger.info("Downloading %s", url.geturl())
+        with urllib.request.urlopen(url.geturl(), timeout=timeout_seconds) as response:
+            charset = response.headers.get_content_charset() or "utf-8"
+            content = response.read()
             try:
-                file_path_.parent.mkdir(parents=True, exist_ok=True)
-                print(f"Created missing directory: {file_path_.parent}")
-            except Exception as e:
-                print(f"Error creating directory '{file_path_.parent}': {e}")
-                return None
-    return file_path_
-    
-    
+                return content.decode(charset)
+            except LookupError:  # the server named a charset Python does not know
+                logger.warning("Unknown charset %r for %s; reading as UTF-8", charset, url.geturl())
+                return content.decode("utf-8")
+
+    path = Path(str(file_path).strip()).expanduser()
+    return path.read_text(encoding="utf-8")
+
+
+def base_dir_of(file_path: PathLike) -> str:
+    """Return the directory (or URL prefix) that imports in ``file_path`` are relative to.
+
+    The result ends with a separator so libcellml can join relative import
+    URLs onto it.
+    """
+    if url := is_web_url(file_path):
+        return urljoin(url.geturl(), ".")
+    parent = Path(str(file_path).strip()).expanduser().resolve().parent
+    return str(parent) + os.sep
+
+
+def validate_file_path(file_path: PathLike, overwrite: bool = False) -> Path:
+    """Prepare ``file_path`` for writing and return it as a :class:`Path`.
+
+    Missing parent directories are created.
+
+    Raises
+    ------
+    FileExistsError
+        If the file exists and ``overwrite`` is ``False``.
+    IsADirectoryError
+        If ``file_path`` points to a directory.
+    """
+    path = Path(str(file_path).strip()).expanduser()
+    if path.is_dir():
+        raise IsADirectoryError(f"Output path is a directory: {path}")
+    if path.exists() and not overwrite:
+        raise FileExistsError(
+            f"'{path}' already exists. Pass overwrite=True to replace it."
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def write_text(file_path: PathLike, content: str, overwrite: bool = False) -> Path:
+    """Write ``content`` to ``file_path`` (UTF-8) and return the path written."""
+    path = validate_file_path(file_path, overwrite=overwrite)
+    path.write_text(content, encoding="utf-8")
+    logger.info("Wrote %s", path)
+    return path

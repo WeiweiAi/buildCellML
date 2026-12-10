@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" xmlns:cellml="http://www.cellml.org/cellml/2.0#" name="decay">
+  <units name="per_s">
+    <unit units="second" exponent="-1"/>
+  </units>
+  <units name="mV">
+    <unit units="volt" prefix="milli"/>
+  </units>
+  <component name="membrane">
+    <variable name="t" units="second" interface="public_and_private"/>
+    <variable name="V" units="mV" initial_value="1" interface="public_and_private"/>
+    <variable name="k" units="per_s" initial_value="0.5"/>
+    <math xmlns="http://www.w3.org/1998/Math/MathML">
+      <apply>
+        <eq/>
+        <apply>
+          <diff/>
+          <bvar><ci>t</ci></bvar>
+          <ci>V</ci>
+        </apply>
+        <apply>
+          <times/>
+          <apply><minus/><ci>k</ci></apply>
+          <ci>V</ci>
+        </apply>
+      </apply>
+    </math>
+  </component>
+  <component name="observer">
+    <variable name="V_obs" units="mV" interface="public"/>
+  </component>
+  <connection component_1="membrane" component_2="observer">
+    <map_variables variable_1="V" variable_2="V_obs"/>
+  </connection>
+</model>

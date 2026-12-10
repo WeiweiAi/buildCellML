@@ -1,76 +1,135 @@
-from __future__ import annotations
-from libcellml import  Model, Component, Variable
+"""
+======
+viewer
+======
+Inspect the structure of CellML models: component hierarchies and sets of
+equivalent (connected) variables.
 
-def view_components(model: Model,print_details: bool = True) -> list:
-    """Prints the components of a CellML model."""
-    spacer = "  - "
-    print("Model '{m}' has {c} components".format(m=model.name(), c=model.componentCount()))
-    components = []
+``view_components`` prints to stdout for interactive use; the
+``format_``/``list_``/``group_`` functions return data and print nothing.
+For a picture of the model, see :mod:`cellml.graph`.
+"""
+
+from __future__ import annotations
+
+from libcellml import Component, Model, Variable
+
+__all__ = [
+    "format_component_tree",
+    "view_components",
+    "variable_record",
+    "list_equivalent_variables",
+    "group_variables",
+    "variable_key",
+    "all_components",
+    "all_variables",
+]
+
+VariableRecord = list  # [name, component name, units name, initial value]
+
+
+def _component_lines(component: Component, depth: int) -> list[str]:
+    indent = "    " * depth + "  - "
+    lines = [
+        f"{indent}Component '{component.name()}' has {component.componentCount()} child components"
+    ]
+    for i in range(component.componentCount()):
+        lines.extend(_component_lines(component.component(i), depth + 1))
+    return lines
+
+
+def format_component_tree(model: Model) -> str:
+    """Return a printable tree of the model's component hierarchy."""
+    lines = [f"Model '{model.name()}' has {model.componentCount()} components"]
     for i in range(model.componentCount()):
-        child_component = model.component(i)
-        if print_details:
-            print_component_only_to_terminal(child_component, spacer)
-        components.append(child_component)
-    print()
+        lines.extend(_component_lines(model.component(i), 0))
+    return "\n".join(lines)
+
+
+def view_components(model: Model, print_details: bool = True) -> list[Component]:
+    """Print the component hierarchy of ``model`` and return its top-level components."""
+    if print_details:
+        print(format_component_tree(model))
+    else:
+        print(f"Model '{model.name()}' has {model.componentCount()} components")
+    return [model.component(i) for i in range(model.componentCount())]
+
+
+def variable_record(variable: Variable) -> VariableRecord:
+    """Describe a variable as ``[name, component, units, initial_value]``."""
+    parent = variable.parent()
+    units = variable.units()
+    return [
+        variable.name(),
+        parent.name() if parent is not None else "",
+        units.name() if units is not None else "",
+        variable.initialValue(),
+    ]
+
+
+def variable_key(variable: Variable) -> tuple[str, str]:
+    """Identify a variable within one model as ``(component name, variable name)``."""
+    parent = variable.parent()
+    return (parent.name() if parent is not None else "", variable.name())
+
+
+def _walk_equivalent(variable: Variable) -> list[Variable]:
+    """Return ``variable`` and every variable transitively equivalent to it."""
+    seen = {variable_key(variable)}
+    ordered = [variable]
+    stack = [variable]
+    while stack:  # iterative to avoid recursion limits on large models
+        current = stack.pop()
+        for i in range(current.equivalentVariableCount()):
+            other = current.equivalentVariable(i)
+            key = variable_key(other)
+            if key not in seen:
+                seen.add(key)
+                ordered.append(other)
+                stack.append(other)
+    return ordered
+
+
+def list_equivalent_variables(variable: Variable) -> list[VariableRecord]:
+    """Return records for ``variable`` and all variables equivalent to it.
+
+    The first record always describes ``variable`` itself.
+    """
+    if variable is None:
+        raise ValueError("variable must not be None")
+    return [variable_record(v) for v in _walk_equivalent(variable)]
+
+
+def all_components(component_parent: Model | Component) -> list[Component]:
+    """Return every component below ``component_parent``, parents before their children."""
+    components: list[Component] = []
+    for i in range(component_parent.componentCount()):
+        component = component_parent.component(i)
+        components.append(component)
+        components.extend(all_components(component))
     return components
 
-def print_component_only_to_terminal(component: Component, spacer: str):
-    print("{s}Component '{c}' has {n} child components".format(
-        s=spacer,
-        c=component.name(),
-        n=component.componentCount()))
 
-    for c in range(0, component.componentCount()):
-        another_spacer = "    " + spacer
-        child_component = component.component(c)
-        print_component_only_to_terminal(child_component, another_spacer)
-    print()
+def all_variables(component_parent: Model | Component) -> list[Variable]:
+    """Return the variables of every component below ``component_parent``."""
+    return [
+        component.variable(i)
+        for component in all_components(component_parent)
+        for i in range(component.variableCount())
+    ]
 
-def view_equivalent_variables(variable: Variable) -> list:
-    """Prints the equivalent variables of a CellML variable."""
-    if variable is None:
-        print("Variable is None")
-        return
-    variable_list = []
-    variable_list.append([variable.name(),
-                         variable.parent().name(),
-                         variable.units().name(),
-                         variable.initialValue()])
-    _list_equivalent_variables(variable, variable_list)
 
-    return variable_list
+def group_variables(model: Model) -> list[list[VariableRecord]]:
+    """Group all variables of ``model`` (including encapsulated components) by equivalence.
 
-def _list_equivalent_variables(variable: Variable, variable_list: list):
-    if variable is None:
-        return
-    for i in range(0, variable.equivalentVariableCount()):
-        equivalent_variable = variable.equivalentVariable(i)
-        # Form a list of strings that describe the equivalent variable.
-        test = [equivalent_variable.name(),
-                equivalent_variable.parent().name(),
-                equivalent_variable.units().name(),
-                equivalent_variable.initialValue()]
-        # If the equivalent variable has not already been checked, then start another recursion.
-        if test not in variable_list:
-            variable_list.append(test)
-            _list_equivalent_variables(equivalent_variable, variable_list)
-
-def group_variables(model: Model) -> list:
-    """Groups the variables of a CellML model by their equivalence."""
-    variable_groups = []
-    for i in range(model.componentCount()):
-        component = model.component(i)
-        for j in range(component.variableCount()):
-            variable = component.variable(j)
-            # Check if the variable is already in a group
-            found = False
-            for group in variable_groups:
-                if variable in group:
-                    found = True
-                    break
-            if not found:
-                # Create a new group for this variable and its equivalents
-                new_group = []
-                _list_equivalent_variables(variable, new_group)
-                variable_groups.append(new_group)
-    return variable_groups
+    Each group is a list of records as returned by :func:`variable_record`.
+    """
+    seen: set[tuple[str, str]] = set()
+    groups: list[list[VariableRecord]] = []
+    for variable in all_variables(model):
+        if variable_key(variable) in seen:
+            continue
+        members = _walk_equivalent(variable)
+        seen.update(variable_key(v) for v in members)
+        groups.append([variable_record(v) for v in members])
+    return groups

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" name="baseline_units">
+  <units name="volt_units">
+    <unit units="volt"/>
+  </units>
+  <units name="per_second">
+    <unit units="second" exponent="-1"/>
+  </units>
+</model>

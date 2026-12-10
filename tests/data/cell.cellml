@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" name="cell_model">
+  <units name="per_s">
+    <unit units="second" exponent="-1"/>
+  </units>
+  <component name="environment">
+    <variable name="t" units="second" interface="public"/>
+  </component>
+  <component name="cell">
+    <variable name="t" units="second" interface="public_and_private"/>
+  </component>
+  <component name="membrane">
+    <variable name="t" units="second" interface="public"/>
+    <variable name="V" units="dimensionless" initial_value="1" interface="public"/>
+    <variable name="C" units="dimensionless" initial_value="2"/>
+    <variable name="i" units="per_s" interface="public"/>
+    <math xmlns="http://www.w3.org/1998/Math/MathML">
+      <apply><eq/>
+        <apply><diff/><bvar><ci>t</ci></bvar><ci>V</ci></apply>
+        <apply><divide/><apply><minus/><ci>i</ci></apply><ci>C</ci></apply>
+      </apply>
+    </math>
+  </component>
+  <component name="channel">
+    <variable name="t" units="second" interface="public"/>
+    <variable name="V" units="dimensionless" interface="public"/>
+    <variable name="n" units="dimensionless" initial_value="0"/>
+    <variable name="alpha" units="per_s" initial_value="0.1"/>
+    <variable name="g" units="per_s" initial_value="3"/>
+    <variable name="i" units="per_s" interface="public"/>
+    <math xmlns="http://www.w3.org/1998/Math/MathML" xmlns:cellml="http://www.cellml.org/cellml/2.0#">
+      <apply><eq/>
+        <apply><diff/><bvar><ci>t</ci></bvar><ci>n</ci></apply>
+        <apply><times/><ci>alpha</ci><apply><minus/><cn cellml:units="dimensionless">1</cn><ci>n</ci></apply></apply>
+      </apply>
+      <apply><eq/>
+        <ci>i</ci>
+        <apply><times/><ci>g</ci><ci>n</ci><ci>V</ci></apply>
+      </apply>
+    </math>
+  </component>
+  <connection component_1="environment" component_2="cell">
+    <map_variables variable_1="t" variable_2="t"/>
+  </connection>
+  <connection component_1="cell" component_2="membrane">
+    <map_variables variable_1="t" variable_2="t"/>
+  </connection>
+  <connection component_1="cell" component_2="channel">
+    <map_variables variable_1="t" variable_2="t"/>
+  </connection>
+  <connection component_1="membrane" component_2="channel">
+    <map_variables variable_1="V" variable_2="V"/>
+    <map_variables variable_1="i" variable_2="i"/>
+  </connection>
+  <encapsulation>
+    <component_ref component="cell">
+      <component_ref component="membrane"/>
+      <component_ref component="channel"/>
+    </component_ref>
+  </encapsulation>
+</model>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<model xmlns="http://www.cellml.org/cellml/2.0#" xmlns:xlink="http://www.w3.org/1999/xlink" name="broken_import">
+  <import xlink:href="does_not_exist.cellml">
+    <component name="membrane" component_ref="membrane"/>
+  </import>
+</model>

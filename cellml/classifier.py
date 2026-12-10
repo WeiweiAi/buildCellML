@@ -1,86 +1,53 @@
+"""
+==========
+classifier
+==========
+Classify CellML variables into bond-graph energy domains and roles.
+
+Workflow
+--------
+1. :class:`SemanticUnitClassifier` reads a *baseline* CellML units file and
+   an RDF (Turtle) file that annotates each baseline unit with an OPB term
+   (predicate ``SIO_000222``, "is unit of").
+2. :class:`SemanticVariableClassifier` takes an analysed model and assigns a
+   domain/role to every variable whose units are compatible with a baseline
+   unit.
+"""
+
 from __future__ import annotations
+
 import json
-from libcellml import Units,Variable, AnalyserModel
-from enum import Enum, auto
-from dataclasses import dataclass
-from .analyser import parse_model
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
+
 import rdflib
-from .viewer import view_equivalent_variables
-from .utilities import validate_file_path
+from libcellml import AnalyserModel, Model, Units, Variable
 
-class Domain(Enum):
-    CHEMICAL = auto()
-    MECHANICAL_TRANSLATIONAL = auto()
-    MECHANICAL_ROTATIONAL = auto()
-    ELECTRICAL = auto()
-    HYDRAULIC = auto()
-    UNKNOWN = auto()
+from .analyser import analyser_variables, get_mtype, parse_model
+from .opb import Domain, OpbOntology, PhysicalRole, default_ontology
+from .utilities import PathLike, is_web_url, write_text
+from .viewer import VariableRecord, list_equivalent_variables
 
-class PhysicalRole(Enum):
-    EFFORT = auto()
-    FLOW = auto()
-    QUANTITY = auto()
-    MOMENTUM = auto()
-    POWER = auto() 
-    ENERGY = auto() 
-    SIGNAL = auto()
-    UNCLASSIFIED = auto()
+__all__ = [
+    "Domain",
+    "PhysicalRole",
+    "DEFAULT_TTL_URL",
+    "UnitSignature",
+    "VariableSignature",
+    "SemanticUnitClassifier",
+    "SemanticVariableClassifier",
+]
 
-# Lookup dictionary mapping OPB IDs to Bond Graph energy identities
-OPB_ROLE_MAP: dict[str, tuple[Domain, PhysicalRole]] = {   
-    
-    # Chemical Domain
-    "OPB_00378": (Domain.CHEMICAL, PhysicalRole.EFFORT),      # Chemical potential (J/mol)
-    "OPB_00592": (Domain.CHEMICAL, PhysicalRole.FLOW),        # Chemical amount flow rate (fmol/s)
-    "OPB_00593": (Domain.CHEMICAL, PhysicalRole.FLOW),        # Chemical amount density flow rate (mM/s, mol/m2/s,mol/m/s)
-    "OPB_00425": (Domain.CHEMICAL, PhysicalRole.QUANTITY),    # Molar amount of chemical (fmol)
-    "OPB_01528": (Domain.CHEMICAL, PhysicalRole.QUANTITY),    # Lineal concentration of chemical (mol/m)
-    "OPB_01529": (Domain.CHEMICAL, PhysicalRole.QUANTITY),    # Areal concentration of chemical (mol/m2)
-    "OPB_00340": (Domain.CHEMICAL, PhysicalRole.QUANTITY),    # Concentration of chemical (mM, mol/m3)
+SIO_IS_UNIT_OF = rdflib.URIRef("http://semanticscience.org/resource/SIO_000222")
 
-    # Mechanical Translational Domain
-    "OPB_01482": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.EFFORT),   # Lineal mechanical force (N, J/m)
-    "OPB_01053": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.EFFORT),     # Mechanical stress (J/m2)
-    "OPB_00251": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.FLOW),     # Lineal translational velocity (m/s)
-    "OPB_01220": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.FLOW),     # Material flow rate (kg/s)
-    "OPB_00033": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.MOMENTUM), # Translational momentum (kg*m/s, N*s)
-    "OPB_00269": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.QUANTITY), # Translational displacement (m)
-    "OPB_01226": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.QUANTITY), # Mass of solid entity (kg)
-    "OPB_01597": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.QUANTITY), # Lineal density of mass (kg/m)
-    "OPB_01593": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.QUANTITY), # Areal density of mass (kg/m2)
-    "OPB_01619": (Domain.MECHANICAL_TRANSLATIONAL, PhysicalRole.QUANTITY), # Volumnal density of matter (kg/m3)
+DEFAULT_TTL_URL = (
+    "https://raw.githubusercontent.com/nickerso/cellml-to-fc/refs/heads/main/rdf_unit_cellml.ttl"
+)
+"""Reference OPB unit annotations; its subjects point at ``baseline_units.cellml``
+in the same repository."""
 
-    # Mechanical Rotational Domain
-    "OPB_01656": (Domain.MECHANICAL_ROTATIONAL, PhysicalRole.FLOW),        # Joint rotational velocity(rad/s)
-    #"OPB_01483": (Domain.MECHANICAL_ROTATIONAL, PhysicalRole.EFFORT),      # Rotational mechanical force  Torque, N*m
-    "OPB_00163": (Domain.MECHANICAL_ROTATIONAL, PhysicalRole.MOMENTUM),    # Rotational momentum (N*m*s)
-    "OPB_01434": (Domain.MECHANICAL_ROTATIONAL, PhysicalRole.QUANTITY),    # Joint rotational displacement (rad)
-
-    # Electrical Domain
-    "OPB_00506": (Domain.ELECTRICAL, PhysicalRole.EFFORT),   # Electrical potential (mV)
-    "OPB_00318": (Domain.ELECTRICAL, PhysicalRole.FLOW),     # Charge flow rate (fA:C/s,C_per_m_s, C_per_m2_s, C_per_m3_s)
-    "OPB_01521": (Domain.ELECTRICAL, PhysicalRole.MOMENTUM), # A momentum property that is proportional to the temporal differential of an electrical current, A/s
-    "OPB_00411": (Domain.ELECTRICAL, PhysicalRole.QUANTITY), # Charge amount (fC)
-    "OPB_01239": (Domain.ELECTRICAL, PhysicalRole.QUANTITY), # Charge lineal density (C/m)
-    "OPB_01238": (Domain.ELECTRICAL, PhysicalRole.QUANTITY), # Charge areal density (C/m2)
-    "OPB_01237": (Domain.ELECTRICAL, PhysicalRole.QUANTITY), # Charge volumetric density (C/m3)
-
-    # Hydraulic Domain
-    "OPB_00509": (Domain.HYDRAULIC, PhysicalRole.EFFORT),   # Fluid pressure (Pa, J/m3, N/m2)
-    "OPB_00299": (Domain.HYDRAULIC, PhysicalRole.FLOW),     # Fluid flow rate (m3/s)
-    "OPB_00073": (Domain.HYDRAULIC, PhysicalRole.MOMENTUM), # A momentum property that is proportional to the temporal differential of an fluid flow rate, L/s2
-    "OPB_00154": (Domain.HYDRAULIC, PhysicalRole.QUANTITY), # Spatial amount, Fluid volume, L
-
-    # General Domain
-    "OPB_00402": (Domain.UNKNOWN, PhysicalRole.QUANTITY),      # Time
-    "OPB_00293": (Domain.UNKNOWN, PhysicalRole.EFFORT),        # Temperature (K)
-    "OPB_00562": (Domain.UNKNOWN, PhysicalRole.ENERGY),        # Energy (J)
-    "OPB_00563": (Domain.UNKNOWN, PhysicalRole.POWER),         # Power (mW)
-    "OPB_00100": (Domain.UNKNOWN, PhysicalRole.QUANTITY),      # Thermodynamic entropy amount, J/K
-    "OPB_00564": (Domain.UNKNOWN, PhysicalRole.FLOW),          # Thermodynamic entropy flow, J/K/s
-    "OPB_00410": (Domain.UNKNOWN, PhysicalRole.QUANTITY),      # Ideal gas constant
-    "OPB_00089": (Domain.UNKNOWN, PhysicalRole.QUANTITY),      # Faraday constant
-}
 
 @dataclass
 class UnitSignature:
@@ -89,6 +56,7 @@ class UnitSignature:
     role: PhysicalRole
     cellml_units: Units
     opb_id: str
+
 
 @dataclass
 class VariableSignature:
@@ -99,115 +67,187 @@ class VariableSignature:
     domain: str
     role: str
     opb_id: str
-    equivalentVariables: list
+    # camelCase kept so the JSON output format is unchanged.
+    equivalentVariables: list[VariableRecord] = field(default_factory=list)  # noqa: N815
+
 
 class SemanticUnitClassifier:
-    def __init__(self, ttl_path: str, baseline_cellml_path: str):
+    """Match units against OPB-annotated baseline units.
+
+    Parameters
+    ----------
+    ttl_path:
+        Turtle file (local path or HTTP(S) URL, e.g. :data:`DEFAULT_TTL_URL`)
+        with ``<baseline.cellml#units_name> sio:SIO_000222 opb:OPB_xxxxx`` triples.
+    baseline_cellml_path:
+        CellML file (path or URL) defining the baseline units. If omitted, the
+        document referenced by the TTL subjects is used; relative subjects
+        are resolved against ``ttl_path``, so a TTL fetched from a URL finds
+        its sibling ``baseline_units.cellml`` automatically.
+    opb:
+        The OPB ontology used to turn an OPB term into a domain and role.
+        Defaults to the copy shipped with the package
+        (:func:`cellml.opb.default_ontology`).
+
+    Raises
+    ------
+    ValueError
+        If either file cannot be read or parsed, or the baseline file cannot
+        be inferred.
+    """
+
+    def __init__(
+        self,
+        ttl_path: PathLike = DEFAULT_TTL_URL,
+        baseline_cellml_path: PathLike | None = None,
+        opb: OpbOntology | None = None,
+    ) -> None:
         self.signatures: list[UnitSignature] = []
-        
-        # Step 1: Parse RDF Graph
-        unit_to_opb = self._parse_ttl_annotations(ttl_path)
-        
-        # Step 2: Load Baseline CellML Units & Map to OPB
-        self._build_unit_signatures(baseline_cellml_path, unit_to_opb)
+        self.opb = opb if opb is not None else default_ontology()
+        # Keep a reference to the baseline model: libcellml units only hold a
+        # weak reference to their parent model, which unit compatibility
+        # checks need to resolve user-defined units.
+        self._baseline_model: Model | None = None
 
-    def _parse_ttl_annotations(self, ttl_path: str) -> dict[str, str]:
-        """Extracts unit_name -> OPB_ID from the RDF TTL file."""
-        g = rdflib.Graph()
-        g.parse(ttl_path, format="turtle")
-        
-        sio_is_unit_of = rdflib.URIRef("http://semanticscience.org/resource/SIO_000222")
-        unit_to_opb = {}
+        graph = self._load_graph(ttl_path)
+        if baseline_cellml_path is None:
+            baseline_cellml_path = self._infer_baseline_path(graph, ttl_path)
+        self.baseline_cellml_path = baseline_cellml_path
+        self._build_unit_signatures(baseline_cellml_path, self._unit_to_opb(graph))
 
-        for subject, predicate, obj in g.triples((None, sio_is_unit_of, None)):
-            # Extract unit name from URI fragment (e.g. ./baseline_units.cellml#J_per_mol -> J_per_mol)
-            unit_name = str(subject).split("#")[-1]
-            # Extract OPB identifier (e.g. http://identifiers.org/opb/OPB_00378 -> OPB_00378)
-            opb_id = str(obj).split("/")[-1]
+    @staticmethod
+    def _load_graph(ttl_path: PathLike) -> rdflib.Graph:
+        graph = rdflib.Graph()
+        location = str(ttl_path) if is_web_url(ttl_path) else Path(ttl_path).resolve().as_uri()
+        try:
+            graph.parse(location, format="turtle")
+        except Exception as err:  # rdflib raises many unrelated types
+            raise ValueError(f"Failed to parse TTL annotations '{ttl_path}': {err}") from err
+        return graph
+
+    @staticmethod
+    def _infer_baseline_path(graph: rdflib.Graph, ttl_path: PathLike) -> str:
+        documents = {
+            str(subject).rsplit("#", 1)[0]
+            for subject, _, _ in graph.triples((None, SIO_IS_UNIT_OF, None))
+        }
+        if len(documents) != 1:
+            raise ValueError(
+                f"Cannot infer the baseline CellML file from '{ttl_path}' "
+                f"(found {sorted(documents) or 'no'} documents); pass baseline_cellml_path."
+            )
+        document = documents.pop()
+        if document.startswith("file:"):
+            return url2pathname(urlparse(document).path)
+        return document
+
+    @staticmethod
+    def _unit_to_opb(graph: rdflib.Graph) -> dict[str, str]:
+        unit_to_opb: dict[str, str] = {}
+        for subject, _, obj in graph.triples((None, SIO_IS_UNIT_OF, None)):
+            # .../baseline_units.cellml#J_per_mol -> J_per_mol
+            unit_name = str(subject).rsplit("#", 1)[-1]
+            # http://identifiers.org/opb/OPB_00378 -> OPB_00378 (also handles opb:OPB_00378)
+            opb_id = str(obj).rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
             unit_to_opb[unit_name] = opb_id
-
         return unit_to_opb
 
-    def _build_unit_signatures(self, baseline_cellml_path: str, unit_to_opb: dict[str, str]):
-        """Parses baseline_units.cellml and constructs unit signatures."""
+    def _build_unit_signatures(
+        self, baseline_cellml_path: PathLike, unit_to_opb: dict[str, str]
+    ) -> None:
         baseline_model, issues = parse_model(baseline_cellml_path)
         if baseline_model is None:
-            raise ValueError(f"Failed to parse baseline CellML model: {issues}")
+            raise ValueError(f"Failed to parse baseline CellML model:\n{issues}")
+        self._baseline_model = baseline_model
+
         for i in range(baseline_model.unitsCount()):
-            u = baseline_model.units(i)
-            u_name = u.name()
-            if u_name in unit_to_opb:
-                opb_id = unit_to_opb[u_name]                
-                if opb_id in OPB_ROLE_MAP:
-                    domain, role = OPB_ROLE_MAP[opb_id]
-                    self.signatures.append(
-                        UnitSignature(
-                            unit_name=u_name,
-                            domain=domain,
-                            role=role,
-                            cellml_units=u,
-                            opb_id=opb_id
-                        )
-                    )
+            units = baseline_model.units(i)
+            opb_id = unit_to_opb.get(units.name())
+            if opb_id is None:
+                continue
+            term = self.opb.classify(opb_id)
+            if not term.is_classified:
+                continue
+            self.signatures.append(
+                UnitSignature(
+                    unit_name=units.name(),
+                    domain=term.domain,
+                    role=term.role,
+                    cellml_units=units,
+                    opb_id=term.opb_id,
+                )
+            )
 
-    def classify_variable(self, target_var: Variable) -> tuple[Domain, PhysicalRole, str]:
-        """
-        Takes a variable from any target CellML model and queries libcellml's API
-        to find compatible units in baseline_units.cellml.
-        """
-        var_units = target_var.units()
-        if var_units is None:
-            return Domain.UNKNOWN, PhysicalRole.UNCLASSIFIED, ""
-
-        # Use native libcellml unit compatibility API
-        for sig in self.signatures:
-            if Units.compatible(var_units, sig.cellml_units):
-                return sig.domain, sig.role, sig.opb_id
-
+    def classify_units(self, units: Units | None) -> tuple[Domain, PhysicalRole, str]:
+        """Return ``(domain, role, opb_id)`` for the first compatible baseline unit."""
+        if units is not None:
+            for sig in self.signatures:
+                if Units.compatible(units, sig.cellml_units):
+                    return sig.domain, sig.role, sig.opb_id
         return Domain.UNKNOWN, PhysicalRole.UNCLASSIFIED, ""
 
+    def classify_variable(self, target_var: Variable) -> tuple[Domain, PhysicalRole, str]:
+        """Classify a variable from any CellML model by its units."""
+        return self.classify_units(target_var.units())
+
+
 class SemanticVariableClassifier:
-    def __init__(self, semantic_classifier: SemanticUnitClassifier, analyserModel: AnalyserModel):
+    """Classify every variable of an analysed model."""
+
+    def __init__(
+        self, semantic_classifier: SemanticUnitClassifier, analyser_model: AnalyserModel
+    ) -> None:
         self.semantic_classifier = semantic_classifier
-        self.analyserModel = analyserModel
+        self.analyser_model = analyser_model
 
     def classify_variables(self) -> list[VariableSignature]:
+        """Classify every analysed variable.
+
+        That is the variable of integration (if any), states, constants,
+        computed constants, algebraic and external variables.
+
+        Raises
+        ------
+        ValueError
+            If the analyser model is not valid.
         """
-        Classifies all variables in the target CellML model based on their units and OPB annotations.
-        """
-        if not self.analyserModel.isValid():
-            raise ValueError(f"The model is {self.analyserModel.typeAsString(self.analyserModel.type())}.")
-        variable_signatures: list[VariableSignature] = []
-        for analyserVar in self.analyserModel.states() + self.analyserModel.constants() + self.analyserModel.computedConstants()+self.analyserModel.algebraicVariables():
-            variable=analyserVar.variable()           
+        if not self.analyser_model.isValid():
+            raise ValueError(f"The model is {get_mtype(self.analyser_model)}.")
+
+        signatures: list[VariableSignature] = []
+        for analyser_var in analyser_variables(self.analyser_model):
+            variable = analyser_var.variable()
             domain, role, opb_id = self.semantic_classifier.classify_variable(variable)
-            variable_signatures.append(
+            parent = variable.parent()
+            units = variable.units()
+            signatures.append(
                 VariableSignature(
                     variable_name=variable.name(),
-                    component_name=variable.parent().name() if variable.parent() else "",
-                    variable_type=analyserVar.typeAsString(analyserVar.type()),
+                    component_name=parent.name() if parent is not None else "",
+                    variable_type=analyser_var.typeAsString(analyser_var.type()),
+                    units=units.name() if units is not None else "",
                     domain=domain.name,
                     role=role.name,
                     opb_id=opb_id,
-                    units=variable.units().name() if variable.units() else "",
-                    equivalentVariables=view_equivalent_variables(variable)
+                    equivalentVariables=list_equivalent_variables(variable),
                 )
             )
-        return variable_signatures
+        return signatures
 
-    def save_variable_signatures_to_json(self, variable_signatures: list[VariableSignature], output_path: str):
+    @staticmethod
+    def save_variable_signatures_to_json(
+        variable_signatures: list[VariableSignature],
+        output_path: PathLike,
+        overwrite: bool = False,
+    ) -> Path:
+        """Save ``variable_signatures`` as a JSON list and return the output path.
+
+        Raises
+        ------
+        FileExistsError
+            If ``output_path`` exists and ``overwrite`` is ``False``.
         """
-        Saves the variable signatures to a JSON file.
-        """
-        output_file = validate_file_path(output_path)
-        if output_file is None:
-            raise ValueError(f"Invalid output file path: {output_path}")
-        else:      
-        # Convert dataclass instances to dictionaries for JSON serialization
-           signatures_dict = [sig.__dict__ for sig in variable_signatures]
-           with open(output_file, 'w', encoding='utf-8') as f:
-              json.dump(signatures_dict, f, ensure_ascii=False, indent=4)
-
-    
-
-   
+        payload = [asdict(sig) for sig in variable_signatures]
+        return write_text(
+            output_path, json.dumps(payload, ensure_ascii=False, indent=4), overwrite=overwrite
+        )
