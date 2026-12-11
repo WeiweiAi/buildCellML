@@ -44,12 +44,13 @@ constant and 15 algebraic variables.
 ## A libcellml crash, reproduced
 
 [libcellml_flatten_crash.py](libcellml_flatten_crash.py) is not a usage
-example. It calls libcellml 0.7.2 directly on this model and crashes with a
-segmentation fault in `Importer.flattenModel`, because the model imports a
-component from a file that has imports of its own. `cellml.flatten_model`
-works around this by flattening each imported file on its own first. The
-script is kept as a reproduction for a libcellml bug report, and to check
-whether a later libcellml release fixes it.
+example. It runs libcellml 0.7.2 directly on this model, in a separate Python
+process, and reports that the process crashed in `Importer.flattenModel`
+(an access violation, also called a segmentation fault). The cause is that the
+model imports a component from a file that has imports of its own.
+`cellml.flatten_model` works around this by flattening each imported file on
+its own first. The script is kept as a reproduction for a libcellml bug
+report, and to check whether a later libcellml release fixes it.
 
 ## Files the scripts create
 
